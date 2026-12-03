@@ -2,6 +2,7 @@ const router = require('express').Router();
 const path = require('path');
 const jwt = require('jsonwebtoken');
 const sqlite3 = require('sqlite3').verbose();
+const { saveFormbarEmail } = require('../modules/formbarEmail');
 const AUTH_URL = process.env.AUTH_URL || 'localhost:4000/auth';
 const THIS_URL = process.env.THIS_URL || 'http://localhost:3000/login';
 
@@ -20,13 +21,21 @@ function openDb() {
 router.get('/login', (req, res) => {
     if (req.query.token) {
         const tokenData = jwt.decode(req.query.token) || {};
+        if (tokenData.id == null) return res.status(400).send('Formbar user not identified');
+        const fbId = String(tokenData.id);
         // store minimal session info
         req.session.token = req.query.token;
         req.session.user = tokenData.displayName || tokenData.username || 'unknown';
         req.session.fb_id = tokenData.id;
 
         const db = openDb();
-        db.get("SELECT * FROM users WHERE fb_id = ?", [tokenData.id], (err, row) => {
+        const finishLogin = async (redirectPath) => {
+            await saveFormbarEmail(db, req.query.token);
+            db.close();
+            return res.redirect(redirectPath);
+        };
+
+        db.get('SELECT 1 FROM users WHERE fb_id = ?', [fbId], (err, row) => {
             if (err) {
                 console.error('Database error:', err);
                 db.close();
@@ -34,18 +43,16 @@ router.get('/login', (req, res) => {
             }
             if (!row) {
                 db.run("INSERT INTO users (username, fb_id) VALUES (?, ?)",
-                    [req.session.user, tokenData.id], function (err) {
+                    [req.session.user, fbId], function (err) {
                         if (err) {
                             console.error('Error inserting user:', err);
                             db.close();
                             return res.status(500).send('Error creating user');
                         }
-                        db.close();
-                        return res.redirect('/');
+                        return finishLogin('/');
                     });
             } else {
-                db.close();
-                return res.redirect('/companies');
+                return finishLogin('/companies');
             }
         });
     } else {

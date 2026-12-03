@@ -1,6 +1,7 @@
 require('dotenv').config();
 const router = require('express').Router();
 const isAuthenticated = require('../middleware/isAuthenticated');
+const notifyCompanyApplication = require('../modules/applicationNotifications');
 
 const { isGitHubIssueClosed } = require('../modules/github');
 
@@ -123,7 +124,7 @@ router.get('/job/:companyName', isAuthenticated, async (req, res) => {
     });
 });
 
-// Apply to a job: set jobs.employee_id to the current user's fb_id
+// Apply to a job.
 router.post('/job/:jobId/apply', isAuthenticated, (req, res) => {
     const db = req.app.locals.db;
     const jobId = req.params.jobId;
@@ -132,12 +133,13 @@ router.post('/job/:jobId/apply', isAuthenticated, (req, res) => {
     if (!fbId) return res.status(400).send('User not identified');
 
     // Prevent applying to a job that has been marked completed
-    db.get('SELECT status FROM jobs WHERE id = ?', [jobId], (sErr, jRow) => {
+    db.get('SELECT status, company, title FROM jobs WHERE id = ?', [jobId], (sErr, job) => {
         if (sErr) {
             console.error('Error checking job status:', sErr);
             return res.status(500).send('Internal Server Error');
         }
-        if (jRow && jRow.status === 'completed') {
+        if (!job) return res.redirect('/');
+        if (job.status === 'completed') {
             return res.status(400).send('Cannot apply to a completed job');
         }
 
@@ -164,19 +166,12 @@ router.post('/job/:jobId/apply', isAuthenticated, (req, res) => {
                     return res.status(500).send('Internal Server Error');
                 }
 
-                // Redirect back to referrer when possible, otherwise company job page
-                db.get('SELECT company FROM jobs WHERE id = ?', [jobId], (err, job) => {
-                    if (err) {
-                        console.error('Error fetching job:', err);
-                        return res.redirect('/');
-                    }
+                if (this.changes) {
+                    void notifyCompanyApplication(db, { companyName: job.company, title: job.title });
+                }
 
-                    if (!job) return res.redirect('/');
-
-                    const referer = req.get('Referer') || req.get('referer') || null;
-                    if (referer) return res.redirect(referer);
-                    return res.redirect(`/job/${encodeURIComponent(job.company)}`);
-                });
+                const referer = req.get('Referer');
+                return res.redirect(referer || `/job/${encodeURIComponent(job.company)}`);
             });
         });
     });

@@ -2,6 +2,8 @@ CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     fb_id TEXT UNIQUE,
     username TEXT,
+    email TEXT,
+    email_token_issued_at INTEGER,
     pin TEXT,
     money INTEGER DEFAULT 0,
     is_manager INTEGER NOT NULL DEFAULT 0
@@ -30,7 +32,6 @@ CREATE TABLE IF NOT EXISTS companies (
     bsColor TEXT DEFAULT '#000000'
 );
 
-
 CREATE TABLE IF NOT EXISTS job_applications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id INTEGER NOT NULL,
@@ -38,8 +39,6 @@ CREATE TABLE IF NOT EXISTS job_applications (
     applied_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(job_id, fb_id)
 );
-
-
 
 CREATE TABLE IF NOT EXISTS job_application_files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

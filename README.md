@@ -58,7 +58,10 @@ EPOST=
 
 - `SECRET` is used for express-session — keep it secret in production.  
 - `MANAGERS` is a comma-separated list (or JSON array) of fb_id values for manager/admin views.  
+- `EMAIL_USER` and `EMAIL_PASSWORD` authenticate the DreamHost SMTP sender. JobBar sends new job and position application notifications to the current owner's email stored in the database. `THIS_URL` supplies the public origin for the application review link.
 - `CPOST` and `JPOST` are numeric defaults used by views for pricing (create-post / job-post amounts).
+
+For an existing database, run `npm run migrate:user-email` before starting the updated server. To migrate another SQLite database, run `npm run migrate:user-email -- path/to/database.sqlite`. The migration preserves existing user records. JobBar saves account email addresses as users sign in through Formbar.
 
 ### GitHub integration (auto-complete issues)
 

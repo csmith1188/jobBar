@@ -1,6 +1,7 @@
 require('dotenv').config();
 const router = require('express').Router();
 const isAuthenticated = require('../middleware/isAuthenticated');
+const notifyCompanyApplication = require('../modules/applicationNotifications');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
@@ -119,6 +120,12 @@ router.post('/eform', isAuthenticated, upload.fields([
       const name = f.originalname || '';
       return mime === 'image/png' || /\.png$/i.test(name);
     };
+    const resume = files.resume?.[0];
+    const coverLetter = files.cover_letter?.[0];
+    const portfolio = files.portfolio || [];
+    if (resume && !isPdfOrPng(resume)) return res.status(400).send('Resume must be a PDF or PNG file.');
+    if (coverLetter && !isPdfOrPng(coverLetter)) return res.status(400).send('Cover letter must be a PDF or PNG file.');
+    if (portfolio.some(file => !isPng(file))) return res.status(400).send('Portfolio uploads must be PNG images only.');
 
     const insertApplicantDetails = (applicationId) => new Promise((resolve, reject) => {
       const portfolioLinksValue = req.body && req.body.portfolio_links ? String(req.body.portfolio_links).trim() : null;
@@ -132,31 +139,34 @@ router.post('/eform', isAuthenticated, upload.fields([
 
     const saveFileMetadata = async (applicationId) => {
       // resume
-      if (files.resume && files.resume[0]) {
-        const r = files.resume[0];
-        if (!isPdfOrPng(r)) { return res.status(400).send('Resume must be a PDF or PNG file.'); }
-        await new Promise((resolve, reject) => db.run('INSERT INTO job_application_files (application_id, field, path, original_name, data, mime) VALUES (?, ?, ?, ?, ?, ?)', [applicationId, 'resume', null, r.originalname, r.buffer, r.mimetype], (e) => e ? reject(e) : resolve()));
+      if (resume) {
+        await new Promise((resolve, reject) => db.run('INSERT INTO job_application_files (application_id, field, path, original_name, data, mime) VALUES (?, ?, ?, ?, ?, ?)', [applicationId, 'resume', null, resume.originalname, resume.buffer, resume.mimetype], (e) => e ? reject(e) : resolve()));
       }
 
       // cover letter
-      if (files.cover_letter && files.cover_letter[0]) {
-        const c = files.cover_letter[0];
-        if (!isPdfOrPng(c)) { return res.status(400).send('Cover letter must be a PDF or PNG file.'); }
-        await new Promise((resolve, reject) => db.run('INSERT INTO job_application_files (application_id, field, path, original_name, data, mime) VALUES (?, ?, ?, ?, ?, ?)', [applicationId, 'cover_letter', null, c.originalname, c.buffer, c.mimetype], (e) => e ? reject(e) : resolve()));
+      if (coverLetter) {
+        await new Promise((resolve, reject) => db.run('INSERT INTO job_application_files (application_id, field, path, original_name, data, mime) VALUES (?, ?, ?, ?, ?, ?)', [applicationId, 'cover_letter', null, coverLetter.originalname, coverLetter.buffer, coverLetter.mimetype], (e) => e ? reject(e) : resolve()));
       }
 
       // portfolio files (PNG only)
-      if (files.portfolio && files.portfolio.length > 0) {
-        for (const pf of files.portfolio) {
-          if (!isPng(pf)) { return res.status(400).send('Portfolio uploads must be PNG images only.'); }
-          await new Promise((resolve, reject) => db.run('INSERT INTO job_application_files (application_id, field, path, original_name, data, mime) VALUES (?, ?, ?, ?, ?, ?)', [applicationId, 'portfolio', null, pf.originalname, pf.buffer, pf.mimetype], (e) => e ? reject(e) : resolve()));
-        }
+      for (const pf of portfolio) {
+        await new Promise((resolve, reject) => db.run('INSERT INTO job_application_files (application_id, field, path, original_name, data, mime) VALUES (?, ?, ?, ?, ?, ?)', [applicationId, 'portfolio', null, pf.originalname, pf.buffer, pf.mimetype], (e) => e ? reject(e) : resolve()));
       }
     };
 
+    const insertApplication = (sql, listingId) => new Promise((resolve, reject) => {
+      db.run(sql, [listingId, fb_id], function (err) {
+        if (err) return reject(err);
+        resolve(this.changes > 0);
+      });
+    });
+
     // flow for position applications
     if (positionId) {
-      await new Promise((resolve, reject) => db.run('INSERT OR IGNORE INTO position_applications (position_id, fb_id) VALUES (?, ?)', [positionId, fb_id], (e) => e ? reject(e) : resolve()));
+      const position = await new Promise((resolve, reject) => db.get('SELECT company_id, title FROM company_positions WHERE id = ?', [positionId], (e, r) => e ? reject(e) : resolve(r)));
+      if (!position) return res.status(404).send('Position not found');
+
+      const isNewApplication = await insertApplication('INSERT OR IGNORE INTO position_applications (position_id, fb_id) VALUES (?, ?)', positionId);
       const appRow = await new Promise((resolve, reject) => db.get('SELECT id FROM position_applications WHERE position_id = ? AND fb_id = ?', [positionId, fb_id], (e, r) => e ? reject(e) : resolve(r)));
       const applicationId = appRow && appRow.id ? appRow.id : null;
       if (!applicationId) return res.status(500).send('Failed to create application');
@@ -171,20 +181,23 @@ router.post('/eform', isAuthenticated, upload.fields([
         console.warn('Could not update position status to applied:', uErr && uErr.message);
       }
 
-      const position = await new Promise((resolve, reject) => db.get('SELECT * FROM company_positions WHERE id = ?', [positionId], (e, r) => e ? reject(e) : resolve(r)));
-      const companyRow = position ? await new Promise((resolve, reject) => db.get('SELECT * FROM companies WHERE id = ?', [position.company_id], (e, r) => e ? reject(e) : resolve(r))) : null;
+      const companyRow = await new Promise((resolve, reject) => db.get('SELECT name FROM companies WHERE id = ?', [position.company_id], (e, r) => e ? reject(e) : resolve(r)));
+      if (companyRow && isNewApplication) {
+        void notifyCompanyApplication(db, { companyId: position.company_id, title: position.title });
+      }
       const companyName = companyRow ? companyRow.name : '';
       return res.redirect('/eJob/' + encodeURIComponent(companyName));
     }
 
     // job flow
     // Prevent applying to a job that has been completed
-    const existingJob = await new Promise((resolve, reject) => db.get('SELECT status FROM jobs WHERE id = ?', [jobId], (e, r) => e ? reject(e) : resolve(r))).catch(e => { console.error('Error checking job status before application:', e); return null; });
-    if (existingJob && existingJob.status === 'completed') {
+    const job = await new Promise((resolve, reject) => db.get('SELECT status, company, title FROM jobs WHERE id = ?', [jobId], (e, r) => e ? reject(e) : resolve(r)));
+    if (!job) return res.status(404).send('Job not found');
+    if (job.status === 'completed') {
       return res.status(400).send('Cannot apply to a completed job');
     }
 
-    await new Promise((resolve, reject) => db.run('INSERT OR IGNORE INTO job_applications (job_id, fb_id) VALUES (?, ?)', [jobId, fb_id], (e) => e ? reject(e) : resolve()));
+    const isNewApplication = await insertApplication('INSERT OR IGNORE INTO job_applications (job_id, fb_id) VALUES (?, ?)', jobId);
     const jobAppRow = await new Promise((resolve, reject) => db.get('SELECT id FROM job_applications WHERE job_id = ? AND fb_id = ?', [jobId, fb_id], (e, r) => e ? reject(e) : resolve(r)));
     const applicationId = jobAppRow && jobAppRow.id ? jobAppRow.id : null;
     if (!applicationId) return res.status(500).send('Failed to create application');
@@ -192,9 +205,10 @@ router.post('/eform', isAuthenticated, upload.fields([
     await insertApplicantDetails(applicationId);
     await saveFileMetadata(applicationId);
 
-    const job = await new Promise((resolve, reject) => db.get('SELECT * FROM jobs WHERE id = ?', [jobId], (e, r) => e ? reject(e) : resolve(r)));
-    const companyName = job ? job.company : '';
-    res.redirect('/job/' + encodeURIComponent(companyName));
+    if (isNewApplication) {
+      void notifyCompanyApplication(db, { companyName: job.company, title: job.title });
+    }
+    res.redirect('/job/' + encodeURIComponent(job.company));
   } catch (err) {
     console.error('Eform submission error:', err);
     res.status(500).send('Internal Server Error');

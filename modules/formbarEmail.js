@@ -11,12 +11,19 @@ async function saveFormbarEmail(db, token) {
         const claimedEmail = decoded?.payload?.email;
         if (decoded?.header?.alg !== 'RS256' || typeof claimedEmail !== 'string' || !emailAddress.test(claimedEmail)) return;
 
-        // The legacy Formbar OAuth service publishes its RSA public key at /certs.
-        const response = await fetch(`${AUTH_URL.replace(/\/+$/, '')}/certs`, {
+        // Formbar Beta hosts the login page and signing key on separate servers.
+        const authBase = new URL(AUTH_URL).href.replace(/\/+$/, '');
+        const certsUrl = authBase === 'https://formbeta.yorktechapps.com'
+            ? 'https://formbarapi.yorktechapps.com/api/v1/certs'
+            : `${authBase}/certs`;
+        const response = await fetch(certsUrl, {
             headers: { accept: 'application/json' },
             signal: AbortSignal.timeout(3000),
         });
         if (!response.ok) throw new Error(`Formbar certs returned HTTP ${response.status}`);
+        if (response.headers.get('content-type')?.includes('text/html')) {
+            throw new Error('Formbar certs returned HTML instead of JSON. Check the certificate URL.');
+        }
         const certs = await response.json();
         const { id, email, iat } = jwt.verify(token, certs.publicKey || certs.data?.publicKey, { algorithms: ['RS256'] });
         if (id == null || typeof email !== 'string' || !emailAddress.test(email) || !Number.isSafeInteger(iat)) return;

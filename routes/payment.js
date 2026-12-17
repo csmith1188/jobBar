@@ -3,7 +3,7 @@ const express = require('express');
 const router = express.Router();
 const isAuthenticated = require('../middleware/isAuthenticated');
 
-const AUTH_URL = process.env.AUTH_URL || '';
+const { transfer } = require('../modules/formbar');
 const POOL = process.env.POOL || '';
 
 // Parse exempt IDs from environment variable (comma-separated or JSON array)
@@ -47,27 +47,12 @@ router.post('/transfer/complete', isAuthenticated, async (req, res) => {
 			return res.json({ success: true, transfer: { exempt: true }, updated: updateResult.changes });
 		}
 
-		// Perform transfer to AUTH_URL
-		const authUrl = AUTH_URL.replace(/\/$/, '');
-		const transferUrl = authUrl ? `${authUrl}/api/digipogs/transfer` : '/api/digipogs/transfer';
-
-		const transferBody = { from: requesterFb,
-                               to: to,
-                               amount: amount,
-                               reason: reason || `Completed ${row.title || row.id}`,
-                               pin: pin
-        };
-
-		const resp = await fetch(transferUrl, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(transferBody)
-		});
-
-		const data = await resp.json().catch(() => ({}));
-
-		if (!resp.ok && !(data && data.success)) {
-			return res.status(502).json({ success: false, message: 'Transfer failed', details: data });
+		let data;
+		try {
+			data = await transfer({ from: requesterFb, to, amount, reason: reason || `Completed ${row.title || row.id}`, pin });
+		} catch (err) {
+			console.error('Transfer error:', err.message);
+			return res.status(502).json({ success: false, message: 'Transfer failed' });
 		}
 
 		// On successful transfer, mark job as completed (keep record in DB)
@@ -111,29 +96,13 @@ router.post('/transfer/company', isAuthenticated, async (req, res) => {
 			return res.json({ success: true, transfer: { exempt: true } });
 		}
 
-		// Perform transfer from payer -> pool (inline)
 		try {
-			const authUrl = AUTH_URL.replace(/\/$/, '');
-			const transferUrl = authUrl ? `${authUrl}/api/digipogs/transfer` : '/api/digipogs/transfer';
-			const resp = await fetch(transferUrl, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ from: payer,
-                                       to: pool,
-                                       amount, 
-                                       reason: `Company creation: ${name}`, 
-                                       pin: pin,
-                                       pool: true })
-			});
-			var data = await resp.json().catch(() => ({}));
-			if (!resp.ok && !(data && data.success)) return res.status(502).json({ success: false, message: 'Transfer failed', details: data });
+			const data = await transfer({ from: payer, to: pool, amount, reason: `Company creation: ${name}`, pin, pool: true });
+			return res.json({ success: true, transfer: data });
 		} catch (err) {
-			console.error('Transfer error:', err);
-			return res.status(502).json({ success: false, message: 'Transfer failed', details: err.message || String(err) });
+			console.error('Transfer error:', err.message);
+			return res.status(502).json({ success: false, message: 'Transfer failed' });
 		}
-
-		// Payment succeeded — return success to client so client can POST to /post to create the company
-		return res.json({ success: true, transfer: data });
 	} catch (err) {
 		console.error('Company payment error:', err);
 		return res.status(500).json({ success: false, message: 'Server error' });
@@ -167,29 +136,13 @@ router.post('/transfer/job', isAuthenticated, async (req, res) => {
 			return res.json({ success: true, transfer: { exempt: true } });
 		}
 
-		// Perform transfer from payer -> pool (inline)
 		try {
-			const authUrl = AUTH_URL.replace(/\/$/, '');
-			const transferUrl = authUrl ? `${authUrl}/api/digipogs/transfer` : '/api/digipogs/transfer';
-			const resp = await fetch(transferUrl, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ from: payer, 
-                                       to: pool, 
-                                       amount: amount, 
-                                       reason: `Job post: ${title} @ ${company}`, 
-                                       pin: pin,
-                                       pool: true })
-			});
-			var data = await resp.json().catch(() => ({}));
-			if (!resp.ok && !(data && data.success)) return res.status(502).json({ success: false, message: 'Transfer failed', details: data });
+			const data = await transfer({ from: payer, to: pool, amount, reason: `Job post: ${title} @ ${company}`, pin, pool: true });
+			return res.json({ success: true, transfer: data });
 		} catch (err) {
-			console.error('Transfer error:', err);
-			return res.status(502).json({ success: false, message: 'Transfer failed', details: err.message || String(err) });
+			console.error('Transfer error:', err.message);
+			return res.status(502).json({ success: false, message: 'Transfer failed' });
 		}
-
-		// Payment succeeded — return success to client so client can POST to /jobPosts to create the job
-		return res.json({ success: true, transfer: data });
 	} catch (err) {
 		console.error('Job payment error:', err);
 		return res.status(500).json({ success: false, message: 'Server error' });
@@ -240,71 +193,15 @@ router.post('/transfer/position', isAuthenticated, async (req, res) => {
 		const isConfiguredManager = Boolean(res.locals && res.locals.isManager);
 		if (payer !== ownerFb && payer !== '1' && !isConfiguredManager) return res.status(403).json({ success: false, message: 'Forbidden: only the company owner or a configured manager may create positions' });
 
-        // Perform transfer from payer -> pool
-        const authUrl = AUTH_URL.replace(/\/$/, '');
-        const transferUrl = `${authUrl}/api/digipogs/transfer`;
-        
-        console.log('Transfer URL:', transferUrl);
-        console.log('AUTH_URL from env:', AUTH_URL);
-
-        const transferBody = {
-            from: payer,
-            to: pool,
-            amount: amount,
-            reason: `Position creation: ${title} @ ${company}`,
-            pin: pin,
-            pool: true
-        };
-
-        console.log('Transfer body:', { ...transferBody, pin: '***' });
-
-        let resp;
         try {
-            resp = await fetch(transferUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(transferBody)
+            const data = await transfer({
+                from: payer, to: pool, amount, reason: `Position creation: ${title} @ ${company}`, pin, pool: true
             });
-        } catch (fetchErr) {
-            console.error('❌ FETCH ERROR:', fetchErr.message);
-            return res.status(502).json({ 
-                success: false, 
-                message: 'Cannot connect to payment server. Please try again later.',
-                details: { error: fetchErr.message, url: transferUrl }
-            });
+            return res.json({ success: true, transfer: data });
+        } catch (err) {
+            console.error('Transfer error:', err.message);
+            return res.status(502).json({ success: false, message: 'Transfer failed' });
         }
-
-        console.log('Response status:', resp.status);
-        console.log('Response ok:', resp.ok);
-
-        let data;
-        try {
-            data = await resp.json();
-            console.log('Response data:', data);
-        } catch (jsonErr) {
-            console.error('❌ JSON PARSE ERROR:', jsonErr.message);
-            const text = await resp.text().catch(() => 'Unable to read response');
-            console.error('Response text:', text);
-            return res.status(502).json({ 
-                success: false, 
-                message: 'Invalid response from payment server',
-                details: { status: resp.status, text }
-            });
-        }
-
-        if (!resp.ok || !(data && data.success)) {
-            console.error('❌ TRANSFER FAILED:', data);
-            return res.status(502).json({ 
-                success: false, 
-                message: data.message || 'Transfer failed', 
-                details: data 
-            });
-        }
-
-        console.log('✅ Transfer successful');
-
-        // Payment succeeded
-        return res.json({ success: true, transfer: data });
     } catch (err) {
         console.error('❌ POSITION PAYMENT ERROR:', err);
         return res.status(500).json({ success: false, message: 'Server error', error: err.message });

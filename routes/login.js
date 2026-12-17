@@ -1,68 +1,40 @@
 const router = require('express').Router();
-const path = require('path');
-const jwt = require('jsonwebtoken');
-const sqlite3 = require('sqlite3').verbose();
+const { promisify } = require('node:util');
+const { oauthUrl, verifyLogin } = require('../modules/formbar');
 const { saveFormbarEmail } = require('../modules/formbarEmail');
-const AUTH_URL = process.env.AUTH_URL || 'localhost:4000/auth';
-const THIS_URL = process.env.THIS_URL || 'http://localhost:3000/login';
 
-//Dont Be Debby
+router.get('/login', async (req, res) => {
+    const { token } = req.query;
+    if (token === undefined) {
+        return res.redirect(req.session.formbarToken && req.session.user ? '/' : oauthUrl);
+    }
 
-// Use the project's database file (database/database.sqlite). Do not assume a 'data' folder.
-const dbFile = path.resolve(__dirname, '../database/database.sqlite');
-// Create a DB connection when the route is used. This keeps this module independent from app.js
-// and matches the actual file present in the repository.
-function openDb() {
-    return new sqlite3.Database(dbFile, sqlite3.OPEN_READWRITE | sqlite3.OPEN_CREATE);
-}
+    try {
+        const verified = await verifyLogin(token);
+        if (!verified) {
+            return req.session.destroy(() => res.status(401).send('Invalid or expired Formbar login token.'));
+        }
 
-
-// Login route
-router.get('/login', (req, res) => {
-    if (req.query.token) {
-        const tokenData = jwt.decode(req.query.token) || {};
-        if (tokenData.id == null) return res.status(400).send('Formbar user not identified');
-        const fbId = String(tokenData.id);
-        // store minimal session info
-        req.session.token = req.query.token;
-        req.session.user = tokenData.displayName || tokenData.username || 'unknown';
-        req.session.fb_id = tokenData.id;
-
-        const db = openDb();
-        const finishLogin = async (redirectPath) => {
-            await saveFormbarEmail(db, req.query.token);
-            db.close();
-            return res.redirect(redirectPath);
-        };
-
-        db.get('SELECT 1 FROM users WHERE fb_id = ?', [fbId], (err, row) => {
-            if (err) {
-                console.error('Database error:', err);
-                db.close();
-                return res.status(500).send('Database error');
-            }
-            if (!row) {
-                db.run("INSERT INTO users (username, fb_id) VALUES (?, ?)",
-                    [req.session.user, fbId], function (err) {
-                        if (err) {
-                            console.error('Error inserting user:', err);
-                            db.close();
-                            return res.status(500).send('Error creating user');
-                        }
-                        return finishLogin('/');
-                    });
-            } else {
-                return finishLogin('/companies');
-            }
-        });
-    } else {
-        res.redirect(`${AUTH_URL}/oauth?redirectURL=${THIS_URL}`);
+        const { name, profile } = verified;
+        const db = req.app.locals.db;
+        await promisify(db.run.bind(db))(
+            'INSERT INTO users (username, fb_id) VALUES (?, ?) ON CONFLICT(fb_id) DO NOTHING',
+            [name, String(profile.id)]
+        );
+        await saveFormbarEmail(db, token, profile);
+        await promisify(req.session.regenerate.bind(req.session))();
+        req.session.formbarToken = token;
+        req.session.token = profile;
+        req.session.user = name;
+        req.session.fb_id = Number(profile.id);
+        await promisify(req.session.save.bind(req.session))();
+        return res.redirect('/');
+    } catch (err) {
+        console.error('Formbar login failed', err.code || err.name);
+        return req.session.destroy(() => res.status(500).send('Unable to complete Formbar login.'));
     }
 });
 
+router.get('/logout', (req, res) => req.session.destroy(() => res.redirect('/login')));
+
 module.exports = router;
-
-
-
-
-// Bob Was not anywhere

@@ -5,10 +5,8 @@ const port = process.env.PORT || 3000;
 const path = require('path');
 const fs = require('fs');
 const sqlite3 = require('sqlite3');
-const jwt = require('jsonwebtoken');
 const session = require('express-session');
-const AUTH_URL = process.env.AUTH_URL || 'localhost:4000/auth';
-const THIS_URL = process.env.THIS_URL || 'http://localhost:3000/login';
+const { appUrl } = require('./modules/formbar');
 
 const db = new sqlite3.Database('./database/database.sqlite', (err) => {
     if (err) {
@@ -30,8 +28,14 @@ app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 
+app.set('trust proxy', 1);
 app.use(session({
-    secret: process.env.SECRET,
+    secret: process.env.SESSION_SECRET || process.env.SECRET,
+    cookie: {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || /^https:/i.test(appUrl)
+    },
     resave: false,
     saveUninitialized: false
 }));

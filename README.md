@@ -43,20 +43,12 @@ If you prefer npm scripts for running, add a script such as `"start": "node app"
 
 ## Using the .env-template
 
-Use the repository's `.env-template` as the source of truth — copy it to `.env` and update values for your environment. The template contains example values; if the template is missing, you can create a `.env` with keys like:
+Copy `.env-template` to `.env` and configure Formbar RC.
 
-```
-PORT=
-SECRET=
-AUTH_URL=http://localhost:4000/auth
-THIS_URL=http://localhost:3000/login
-MANAGERS=
-CPOST=
-JPOST=
-EPOST=
-```
-
-- `SECRET` is used for express-session — keep it secret in production.  
+- Set `SESSION_SECRET` to a random secret. Existing installations can keep `SECRET`.
+- Set `THIS_URL` to the public JobBar base URL without `/login`. Use HTTPS in production and forward `X-Forwarded-Proto` from the trusted reverse proxy.
+- `FORMBAR_CLIENT_URL` serves OAuth (`AUTH_URL` is a legacy alias). `FORMBAR_API_URL` serves the API. The template uses York Tech hosts. For local Formbar use `http://localhost:5173` and `http://localhost:420`, respectively.
+- Set `API_KEY` to a Formbar user key authorized for transfers and `POOL` to the posting fee recipient. Login uses the OAuth token independently. Optionally set `FORMBAR_ANONYMOUS_CLIENT_ID` to 32 hexadecimal characters.
 - `MANAGERS` is a comma-separated list (or JSON array) of fb_id values for manager/admin views.  
 - `EMAIL_USER` and `EMAIL_PASSWORD` authenticate the DreamHost SMTP sender. JobBar sends new job and position application notifications to the current owner's email stored in the database. `THIS_URL` supplies the public origin for the application review link.
 - `CPOST` and `JPOST` are numeric defaults used by views for pricing (create-post / job-post amounts).
